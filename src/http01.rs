@@ -75,7 +75,8 @@ fn answer(connection: TcpStream, answers: &[(String, String)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use net::http::{Request, exchange};
+    use net::http::{Request, exchange, read_response};
+    use std::io::Write;
 
     #[test]
     fn a_token_is_answered_with_its_authorization_and_nothing_else_is() {
@@ -91,9 +92,13 @@ mod tests {
             (200, &b"t1.print"[..])
         );
         assert_eq!(ask("/.well-known/acme-challenge/t2").status, 404);
-        let tcp = net::connect(serving.address(), Some(ASKING)).expect("connects");
-        let refused = Request::new("GET", "/").header("Host ", "x");
-        assert_eq!(exchange(tcp, &refused).expect("answer").status, 400);
+        // A field name that is no token, written as a peer that checks
+        // nothing writes it: Xmip's own writer refuses to (open problem 287).
+        let mut tcp = net::connect(serving.address(), Some(ASKING)).expect("connects");
+        tcp.write_all(b"GET / HTTP/1.1\r\nHost : x\r\n\r\n")
+            .expect("writes");
+        let refused = read_response(&mut BufReader::new(tcp)).expect("answer");
+        assert_eq!(refused.status, 400);
         drop(serving);
         let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let taken = held.local_addr().expect("address").to_string();
