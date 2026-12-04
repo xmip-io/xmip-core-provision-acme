@@ -2,7 +2,7 @@
 
 ACME (RFC 8555): a node obtains and renews its certificate from any ACME
 directory its configuration names. A technology of
-[xmip-core-provision](https://github.com/IlleNilsson/xmip-core-provision).
+[xmip-core-provision](https://github.com/xmip-io/xmip-core-provision).
 
 Let's Encrypt's directory is one value a node may name, never a default (the
 owner, 2026-10-13: *As an option*). The cluster's own authority
@@ -59,4 +59,4 @@ padded, its members named twice, and its key's point off the curve
 
 Unit tests here; the whole exchange is proved in `internal-ca`'s tests
 against its ACME server, offline. The workflow is manual-only and calls the
-versioned shared workflow at `IlleNilsson/.github@v1`.
+versioned shared workflow at `xmip-io/.github@v1`.

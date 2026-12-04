@@ -3,7 +3,7 @@ name = "xmip-core-provision-acme"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-provision-acme"
+repository = "https://github.com/xmip-io/xmip-core-provision-acme"
 description = "ACME (RFC 8555): a certificate obtained and renewed from any ACME directory a node names. A xmip-core-provision technology."
 publish.workspace = true
 
