@@ -44,5 +44,5 @@ pub use channel::{Channel, json, problem};
 pub use client::{Challenge, Client};
 pub use dns01::DnsWriter;
 pub use key_authorization::key_authorization;
-pub use listening::Listening;
+pub use listening::{Connection, LIMITS, Listening};
 pub use source::{Acme, SETTINGS, TECHNOLOGY};

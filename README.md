@@ -44,7 +44,14 @@ refused in words: Let's Encrypt has issued server authentication alone since
 `Acme` is the `provision::Source`; `SETTINGS` its declaration. `signed` — a
 request's JWS as RFC 8555 section 6.2 has it, signed and read —
 `key_authorization`, the `http01` answer and `Listening` are the carrier
-`internal-ca` serves ACME from (ADR-0044 clause 1).
+`internal-ca` serves ACME from (ADR-0044 clause 1). `Listening` takes its
+connections by the estate's one accept (`net::accepting`) and answers them
+side by side, at most 64 at once (`LIMITS`), each within ten seconds in all
+from the moment it is taken — its handshake, request and answer, bounded by
+`tls::bounded` — and a stop ends every connection in progress at once.
+Until 2026-12-06 it answered one connection at a time, each read given its
+own wait, so a client sending a byte inside each wait held the cluster
+authority's issuing, renewal and revocation for as long as it liked.
 
 The JWS itself, flattened, and the account key's JWK, its thumbprint (RFC
 7638) and its ES256 check are the estate's one JOSE,

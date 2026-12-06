@@ -37,6 +37,9 @@ secret = { workspace = true }
 [dev-dependencies]
 # A test's own temporary folder (`file::temporary`); for the tests only.
 file = { workspace = true, features = ["test-support"] }
+# Peers that hold a listener up rather than ask it anything
+# (`net::fixture::holding`), for the tests of `Listening`.
+net = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

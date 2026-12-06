@@ -7,22 +7,20 @@
 //! (letsencrypt.org/docs/challenge-types). The node listens on any port its
 //! configuration names; one that listens elsewhere is reached from public
 //! port 80 through forwarding (the owner, 2026-10-13: *On any port*). It
-//! listens only while an order is answered, and stops when it is done.
+//! listens only while an order is answered, and stops when it is done. Its
+//! connections are answered side by side, each within its deadline in all
+//! (`Listening`).
 
 use std::io::BufReader;
-use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::net::SocketAddr;
 
 use net::http::{Response, read_request_or_refuse, write_response};
 use provision::Result;
 
-use crate::Listening;
+use crate::{Connection, Listening};
 
 /// Where a challenge's answer is served.
 pub const PREFIX: &str = "/.well-known/acme-challenge/";
-
-/// How long one connection from the authority is given to ask.
-const ASKING: Duration = Duration::from_secs(5);
 
 /// Answers being served, until dropped.
 pub struct Answering {
@@ -38,7 +36,7 @@ impl Answering {
     /// Where `listen` cannot be bound, naming it.
     pub fn start(listen: &str, answers: Vec<(String, String)>) -> Result<Self> {
         let listening = Listening::start(listen, "the http-01 answer", move |connection| {
-            answer(connection, &answers);
+            answer(&connection, &answers);
         })?;
         Ok(Self { listening })
     }
@@ -52,10 +50,9 @@ impl Answering {
 
 /// One request answered: the key authorization for a token served, 404
 /// for anything else, and 400 for a request HTTP refuses.
-fn answer(connection: TcpStream, answers: &[(String, String)]) {
-    let _ = connection.set_read_timeout(Some(ASKING));
-    let _ = connection.set_write_timeout(Some(ASKING));
-    let mut connection = BufReader::new(connection);
+fn answer(connection: &Connection, answers: &[(String, String)]) {
+    let mut bounded = connection.bounded();
+    let mut connection = BufReader::new(&mut bounded);
     let Ok(Some(request)) = read_request_or_refuse(&mut connection) else {
         return;
     };
@@ -77,6 +74,10 @@ mod tests {
     use super::*;
     use net::http::{Request, exchange, read_response};
     use std::io::Write;
+    use std::time::Duration;
+
+    /// How long the test waits on the answer, never Xmip.
+    const ASKING: Duration = Duration::from_secs(5);
 
     #[test]
     fn a_token_is_answered_with_its_authorization_and_nothing_else_is() {
