@@ -1,6 +1,6 @@
 # xmip-core-provision-acme
 
-ACME (RFC 8555): a node obtains and renews its certificate from any ACME
+ACME (Automatic Certificate Management Environment, RFC 8555): a node obtains and renews its certificate from any ACME
 directory its configuration names. A technology of
 [xmip-core-provision](https://github.com/xmip-io/xmip-core-provision).
 
@@ -10,11 +10,12 @@ owner, 2026-10-13: *As an option*). The cluster's own authority
 
 ## What it does
 
-The directory read, a nonce, an account opened by a P-256 key signing JWS
-with ES256 and kept in the purpose's place across renewals — a private file
+The directory read, a nonce, an account opened by a P-256 key signing a JWS
+(JSON Web Signature) with ES256 and kept in the purpose's place across renewals — a private file
 (`xmip-core-secret`'s `private_file`), made once and never written over —
 an order placed,
-each name proven, the order finalized with a CSR and the chain fetched — over
+each name proven, the order finalized with a CSR (certificate signing
+request) and the chain fetched — over
 Xmip's own HTTP and TLS (`xmip-core-library-net`, `xmip-core-library-tls`).
 The directory's certificate is checked against the anchors a node names, or
 the operating system's trust store. A certificate that does not serve the
@@ -46,14 +47,13 @@ request's JWS as RFC 8555 section 6.2 has it, signed and read —
 `key_authorization`, the `http01` answer and `Listening` are the carrier
 `internal-ca` serves ACME from (ADR-0044 clause 1).
 
-The JWS itself, flattened, and the account key's JWK, its thumbprint (RFC
-7638) and its ES256 check are the estate's one JOSE,
-`xmip-core-library-jose`; the account's key pair signs through the
-library's `SigningKey`, so its private half stays in `xmip-core-provision`.
-Until 2026-11-16 this crate wrote a JWK and a JWS of its own and checked
-the signature through provisioning; a request's parts are now refused
-padded, its members named twice, and its key's point off the curve
-(ADR-0034, amendment 2026-11-16).
+The JWS itself, flattened, and the account key's JWK (JSON Web Key), its
+thumbprint (RFC 7638) and its ES256 check are the estate's one JOSE (JSON
+Object Signing and Encryption), `xmip-core-library-jose`; the account's key
+pair signs through the library's `SigningKey`, so its private half stays in
+`xmip-core-provision`. A request's parts are refused padded, its members
+named twice, and its key's point off the curve (ADR-0034, amendment
+2026-11-16).
 
 ## Verification
 
