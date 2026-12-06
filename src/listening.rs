@@ -2,8 +2,9 @@
 //! ACME server and the publication `internal-ca` runs. Its connections are
 //! taken by the estate's one accept (`net::accepting`) and answered side by
 //! side, each on a thread of its own, at most [`LIMITS`] at once, each
-//! within one deadline in all from the moment it is taken: its handshake
-//! where it shakes hands (`tls::bounded::handshaken`), its request and its
+//! within one deadline in all from the moment it is taken
+//! (`tls::bounded::deadline`): its handshake where it shakes hands
+//! (`tls::bounded::handshaken_by`), its request and its
 //! answer over its socket bounded to the same deadline
 //! (`tls::bounded::Bounded`, `Exchange`). A connection past the count is
 //! closed as it is accepted, and a failed accept is asked again after a
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use net::accepting::{Counts, Limits};
 use provision::{ProvisionError, Result};
-use tls::bounded::{Bounded, Watch};
+use tls::bounded::{Bounded, Watch, deadline};
 use xcore::lock::Locked;
 
 /// How long the wake-up connection a stop makes may take.
@@ -61,12 +62,6 @@ impl Connection {
     #[must_use]
     pub fn watch(&self) -> Watch<'_> {
         (LOOK, &*self.stopped)
-    }
-
-    /// What is left of its time, for a handshake given the rest of it.
-    #[must_use]
-    pub fn left(&self) -> Duration {
-        self.until.saturating_duration_since(Instant::now())
     }
 
     /// Its socket bounded to its deadline: what a connection that speaks
@@ -147,9 +142,9 @@ impl Listening {
         };
         let thread = std::thread::Builder::new()
             .name(name.to_string())
-            // bounded: a listener waits as long as it runs; a stop wakes it
             .spawn(move || {
                 net::accepting::each(
+                    // bounded: a listener waits as long as it runs; a stop wakes it
                     || listener.accept(),
                     || accepting.stop.load(Ordering::Acquire),
                     |(tcp, _)| accepting.take(tcp),
@@ -194,7 +189,7 @@ impl Accepting {
         let stop = Arc::clone(&self.stop);
         let connection = Connection {
             tcp,
-            until: Instant::now() + self.counts.limits().handshake_within,
+            until: deadline(self.counts.limits().handshake_within),
             stopped: Arc::new(move || stop.load(Ordering::Acquire)),
         };
         let answer = Arc::clone(&self.answer);
