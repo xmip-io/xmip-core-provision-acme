@@ -39,7 +39,19 @@ impl Challenge {
     }
 }
 
+/// The challenge's type, and where http-01 listens: a DNS writer has no
+/// words of its own.
+impl std::fmt::Debug for Challenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http01 { listen } => f.debug_struct("Http01").field("listen", listen).finish(),
+            Self::Dns01(_) => f.debug_tuple("Dns01").finish_non_exhaustive(),
+        }
+    }
+}
+
 /// An account at one ACME server.
+#[derive(Debug)]
 pub struct Client {
     channel: Channel,
     new_nonce: String,
@@ -181,7 +193,8 @@ impl Client {
         let object = json(&answer)?;
         let moment = |end: &str| {
             object
-                .pointer(&format!("/suggestedWindow/{end}"))
+                .get("suggestedWindow")
+                .and_then(|window| window.get(end))
                 .and_then(Value::as_str)
                 .and_then(codec::civil::read_rfc3339)
                 .and_then(|nanos| i64::try_from(nanos / 1_000_000_000).ok())
@@ -199,7 +212,7 @@ impl Client {
     pub fn revoke(&self, chain: &str, reason: u8) -> Result<()> {
         let url = self
             .revoke_cert
-            .clone()
+            .as_deref()
             .ok_or_else(|| ProvisionError::new("the ACME directory offers no revokeCert"))?;
         let leaf = codec::pem::decode("CERTIFICATE", chain)?
             .into_iter()
@@ -209,7 +222,7 @@ impl Client {
             "certificate": codec::base64::encode_url_unpadded(&leaf),
             "reason": reason,
         });
-        self.post(&url, Some(&payload)).map(|_| ())
+        self.post(url, Some(&payload)).map(|_| ())
     }
 
     /// The authorizations of `order` not yet valid, each with its challenge
@@ -266,10 +279,6 @@ impl Client {
             .iter()
             .map(|one| Ok((one.token.clone(), key_authorization(account, &one.token)?)))
             .collect::<Result<Vec<(String, String)>>>()?;
-        let _answering = match challenge {
-            Challenge::Http01 { listen } => Some(Answering::start(listen, authorizations.clone())?),
-            Challenge::Dns01(_) => None,
-        };
         let records: Vec<(String, String)> = pending
             .iter()
             .zip(&authorizations)
@@ -277,6 +286,10 @@ impl Client {
                 (record_name(&one.domain), record_value(authorization))
             })
             .collect();
+        let _answering = match challenge {
+            Challenge::Http01 { listen } => Some(Answering::start(listen, authorizations)?),
+            Challenge::Dns01(_) => None,
+        };
         let result = (|| {
             if let Challenge::Dns01(writer) = challenge {
                 for (name, value) in &records {
@@ -293,6 +306,10 @@ impl Client {
         })();
         if let Challenge::Dns01(writer) = challenge {
             for (name, value) in &records {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a record left behind is told to no one; reported as a defect"
+                )]
                 let _ = writer.withdraw(name, value);
             }
         }
@@ -322,7 +339,10 @@ impl Client {
                 .and_then(|seconds| seconds.trim().parse::<u64>().ok())
                 .map(Duration::from_secs);
             let wait = said.unwrap_or(rest);
-            if Instant::now() + wait > deadline {
+            if Instant::now()
+                .checked_add(wait)
+                .is_none_or(|until| until > deadline)
+            {
                 return Err(ProvisionError::new(format!(
                     "the ACME server did not make {what} valid in time"
                 )));

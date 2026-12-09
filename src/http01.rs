@@ -23,6 +23,7 @@ use crate::{Connection, Listening};
 pub const PREFIX: &str = "/.well-known/acme-challenge/";
 
 /// Answers being served, until dropped.
+#[derive(Debug)]
 pub struct Answering {
     listening: Listening,
 }
@@ -66,6 +67,10 @@ fn answer(connection: &Connection, answers: &[(String, String)]) {
             .body(authorization.as_bytes()),
         _ => Response::new(404),
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "an answer that fails is the authority's to see: it asks again or refuses"
+    )]
     let _ = write_response(connection.get_mut(), &response);
 }
 
@@ -82,10 +87,13 @@ mod tests {
     #[test]
     fn a_token_is_answered_with_its_authorization_and_nothing_else_is() {
         let answers = vec![("t1".to_string(), "t1.print".to_string())];
-        let serving = Answering::start("127.0.0.1:0", answers).expect("listens");
+        let serving =
+            Answering::start("127.0.0.1:0", answers).expect("the answering should listen");
         let ask = |path: &str| {
-            let tcp = net::connect(serving.address(), Some(ASKING)).expect("connects");
-            exchange(tcp, &Request::new("GET", path).header("Host", "x")).expect("answer")
+            let tcp =
+                net::connect(serving.address(), Some(ASKING)).expect("the connection should open");
+            exchange(tcp, &Request::new("GET", path).header("Host", "x"))
+                .expect("an answer should come")
         };
         let found = ask("/.well-known/acme-challenge/t1");
         assert_eq!(
@@ -95,15 +103,20 @@ mod tests {
         assert_eq!(ask("/.well-known/acme-challenge/t2").status, 404);
         // A field name that is no token, written as a peer that checks
         // nothing writes it: Xmip's own writer refuses to (open problem 287).
-        let mut tcp = net::connect(serving.address(), Some(ASKING)).expect("connects");
+        let mut tcp =
+            net::connect(serving.address(), Some(ASKING)).expect("the connection should open");
         tcp.write_all(b"GET / HTTP/1.1\r\nHost : x\r\n\r\n")
-            .expect("writes");
-        let refused = read_response(&mut BufReader::new(tcp)).expect("answer");
+            .expect("the request should write");
+        let refused = read_response(&mut BufReader::new(tcp)).expect("an answer should come");
         assert_eq!(refused.status, 400);
         drop(serving);
-        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-        let taken = held.local_addr().expect("address").to_string();
-        let refused = Answering::start(&taken, Vec::new()).err().expect("taken");
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a port should bind");
+        let taken = held
+            .local_addr()
+            .expect("the address should read")
+            .to_string();
+        let refused =
+            Answering::start(&taken, Vec::new()).expect_err("a taken port should be refused");
         assert!(refused.message.contains(&taken), "{refused}");
     }
 }

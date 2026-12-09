@@ -56,6 +56,17 @@ pub struct Connection {
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
+/// The socket and its deadline: what tells it its listener stopped has no
+/// words of its own.
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("tcp", &self.tcp)
+            .field("until", &self.until)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Connection {
     /// What ends a wait on the peer before the deadline: its listener
     /// stopping, looked at as often as a stop may wait.
@@ -76,6 +87,7 @@ impl Connection {
 type Served = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
 /// A listener being answered, until dropped.
+#[derive(Debug)]
 pub struct Listening {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -217,10 +229,18 @@ impl Drop for Listening {
         // Knocked until it has heard (`net::accepting`).
         if let Some(thread) = self.thread.take() {
             let address = self.address;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a drop has no one to tell of a panicked accepting thread; reported"
+            )]
             let _ = net::accepting::woken(thread, WAKE, || net::accepting::knock(address, WAKE));
         }
         let served = std::mem::take(&mut *self.served.locked());
         for thread in served {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a drop has no one to tell of a panicked answering thread; reported"
+            )]
             let _ = thread.join();
         }
     }
@@ -244,7 +264,7 @@ mod tests {
     /// A listener answering every request `200` over plain HTTP, at most
     /// `connections` at once, each within `within`.
     fn answering(connections: usize, within: Duration) -> Listening {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port should bind");
         let limits = Limits {
             connections,
             handshakes: connections,
@@ -254,18 +274,24 @@ mod tests {
             let mut bounded = connection.bounded();
             let mut reading = BufReader::new(&mut bounded);
             if let Ok(Some(_)) = read_request_or_refuse(&mut reading) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an answer that fails is what the asking side sees"
+                )]
                 let _ = write_response(reading.get_mut(), &Response::new(200));
             }
         })
-        .expect("listens")
+        .expect("the listening should start")
     }
 
     /// The status `listening` answers a request with.
     fn asked(listening: &Listening) -> u16 {
-        let tcp = net::connect(listening.address(), Some(BOUND)).expect("connects");
-        tcp.set_read_timeout(Some(BOUND)).expect("bounded");
+        let tcp =
+            net::connect(listening.address(), Some(BOUND)).expect("the connection should open");
+        tcp.set_read_timeout(Some(BOUND))
+            .expect("the read timeout should set");
         exchange(tcp, &Request::new("GET", "/").header("Host", "x"))
-            .expect("answered")
+            .expect("an answer should come")
             .status
     }
 
