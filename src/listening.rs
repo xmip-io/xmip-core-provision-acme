@@ -1,4 +1,4 @@
-//! A listener answered until it is dropped: the http-01 answer here, and the
+//! A listener answered until it is stopped: the http-01 answer here, and the
 //! ACME server and the publication `internal-ca` runs. Its connections are
 //! taken by the estate's one accept (`net::accepting`) and answered side by
 //! side, each on a thread of its own, at most [`LIMITS`] at once, each
@@ -86,9 +86,11 @@ impl Connection {
 /// The threads answering connections, so a stop can wait for each.
 type Served = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
-/// A listener being answered, until dropped.
+/// A listener being answered, until stopped ([`Listening::stop`]) or
+/// dropped.
 #[derive(Debug)]
 pub struct Listening {
+    name: String,
     address: SocketAddr,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -164,6 +166,7 @@ impl Listening {
             })
             .map_err(|failure| ProvisionError::new(format!("starting {name}: {failure}")))?;
         Ok(Self {
+            name: name.to_string(),
             address,
             stop,
             thread: Some(thread),
@@ -175,6 +178,41 @@ impl Listening {
     #[must_use]
     pub const fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Stop: the flag set, the waiting accept woken by a connection of its
+    /// own and its thread joined, and every connection in progress ended at
+    /// its next look and joined.
+    ///
+    /// # Errors
+    ///
+    /// Where the accepting thread or a thread answering a connection
+    /// panicked: what it said went where every panic's words go, and this
+    /// says whose.
+    pub fn stop(mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        // Knocked until it has heard (`net::accepting`).
+        let address = self.address;
+        let accepting = self.thread.take().map_or(Ok(()), |thread| {
+            net::accepting::woken(thread, WAKE, || net::accepting::knock(address, WAKE))
+        });
+        let served = std::mem::take(&mut *self.served.locked());
+        let panicked = served
+            .into_iter()
+            .map(JoinHandle::join)
+            .filter(std::thread::Result::is_err)
+            .count();
+        match (accepting, panicked) {
+            (Ok(()), 0) => Ok(()),
+            (Ok(()), _) => Err(ProvisionError::new(format!(
+                "{panicked} of {}'s connections panicked",
+                self.name
+            ))),
+            (Err(_), _) => Err(ProvisionError::new(format!(
+                "{}'s accepting thread panicked, and {panicked} of its connections",
+                self.name
+            ))),
+        }
     }
 }
 
@@ -221,27 +259,18 @@ impl Accepting {
 }
 
 impl Drop for Listening {
-    /// Stop: the flag set, the waiting accept woken by a connection of its
-    /// own, the thread joined, and every connection in progress ended at
-    /// its next look and joined.
+    /// A listener dropped unstopped is told to stop and waited for by no
+    /// one (rule 7: a drop neither blocks nor fails): the flag set and the
+    /// waiting accept knocked on once; every connection in progress ends at
+    /// its next look. What joins them is [`Listening::stop`].
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Knocked until it has heard (`net::accepting`).
-        if let Some(thread) = self.thread.take() {
-            let address = self.address;
+        if self.thread.is_some() {
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "a drop has no one to tell of a panicked accepting thread; reported"
+                reason = "a knock not heard leaves the accept to end at the next connection; a drop has no one to tell"
             )]
-            let _ = net::accepting::woken(thread, WAKE, || net::accepting::knock(address, WAKE));
-        }
-        let served = std::mem::take(&mut *self.served.locked());
-        for thread in served {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a drop has no one to tell of a panicked answering thread; reported"
-            )]
-            let _ = thread.join();
+            let _ = net::accepting::knock(self.address, WAKE);
         }
     }
 }
@@ -341,7 +370,7 @@ mod tests {
         // Taken in order: once this is answered, the silent one is served.
         assert_eq!(asked(&listening), 200);
         let began = Instant::now();
-        drop(listening);
+        listening.stop().expect("the listening should stop");
         assert!(began.elapsed() < BOUND, "{:?}", began.elapsed());
         drop(quiet);
     }

@@ -22,7 +22,7 @@ use crate::{Connection, Listening};
 /// Where a challenge's answer is served.
 pub const PREFIX: &str = "/.well-known/acme-challenge/";
 
-/// Answers being served, until dropped.
+/// Answers being served, until stopped ([`Answering::stop`]) or dropped.
 #[derive(Debug)]
 pub struct Answering {
     listening: Listening,
@@ -46,6 +46,16 @@ impl Answering {
     #[must_use]
     pub const fn address(&self) -> SocketAddr {
         self.listening.address()
+    }
+
+    /// Stop serving, every connection in progress ended and joined
+    /// ([`Listening::stop`]).
+    ///
+    /// # Errors
+    ///
+    /// Where a thread serving the answers panicked.
+    pub fn stop(self) -> Result<()> {
+        self.listening.stop()
     }
 }
 
@@ -109,7 +119,7 @@ mod tests {
             .expect("the request should write");
         let refused = read_response(&mut BufReader::new(tcp)).expect("an answer should come");
         assert_eq!(refused.status, 400);
-        drop(serving);
+        serving.stop().expect("the answering should stop");
         let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a port should bind");
         let taken = held
             .local_addr()

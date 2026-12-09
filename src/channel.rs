@@ -153,8 +153,11 @@ pub fn problem(answer: &Response) -> (String, String) {
 ///
 /// Where its body is not JSON.
 pub fn json(answer: &Response) -> Result<Value> {
-    serde_json::from_slice(&answer.body)
-        .map_err(|_| ProvisionError::new("the ACME server answered with something not JSON"))
+    serde_json::from_slice(&answer.body).map_err(|failure| {
+        ProvisionError::new(format!(
+            "the ACME server answered with something not JSON: {failure}"
+        ))
+    })
 }
 
 fn failed(failure: net::NetError) -> ProvisionError {

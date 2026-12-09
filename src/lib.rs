@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the HTTP requests a Party sends to its listener, the JWS an ACME \
+                  client sends and the answers an ACME server gives: a count or offset that \
+                  does not fit is refused, never a panic; the tests index what they wrote"
+    )
+)]
 
 //! ACME (RFC 8555): a node obtains and renews its certificate from any ACME
 //! directory its configuration names. A technology of `xmip-core-provision`.

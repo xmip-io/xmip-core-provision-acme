@@ -117,8 +117,9 @@ impl Signed {
         if self.jws.payload.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&self.jws.payload)
-            .map_err(|_| ProvisionError::new("the request's payload is not JSON"))
+        serde_json::from_slice(&self.jws.payload).map_err(|failure| {
+            ProvisionError::new(format!("the request's payload is not JSON: {failure}"))
+        })
     }
 }
 

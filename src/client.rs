@@ -100,8 +100,10 @@ impl Client {
         let (new_nonce, new_account, new_order) =
             (entry("newNonce")?, entry("newAccount")?, entry("newOrder")?);
         let mut payload = json!({ "termsOfServiceAgreed": agree_terms });
-        if let Some(contact) = contact {
-            payload["contact"] = json!([contact]);
+        if let Some(contact) = contact
+            && let Some(fields) = payload.as_object_mut()
+        {
+            fields.insert("contact".to_string(), json!([contact]));
         }
         let signer = Signer::Key(Key::p256_point(None, key.point())?);
         let answer = channel.post(&key, &signer, &new_account, Some(&payload), &new_nonce)?;
@@ -140,7 +142,12 @@ impl Client {
         challenge: &Challenge,
         wait: Duration,
     ) -> Result<(String, KeyPair)> {
-        let deadline = Instant::now() + wait;
+        let deadline = Instant::now().checked_add(wait).ok_or_else(|| {
+            ProvisionError::new(format!(
+                "a validation wait of {}s is past what this clock counts",
+                wait.as_secs()
+            ))
+        })?;
         let identifiers: Vec<Value> = names
             .iter()
             .map(|name| json!({ "type": "dns", "value": name }))
@@ -155,8 +162,7 @@ impl Client {
 
         let pending = self.pending(&order, challenge)?;
         let account = Key::p256_point(None, self.key.point())?;
-        let proven = self.prove(&pending, challenge, &account, deadline);
-        proven?;
+        self.prove(&pending, challenge, &account, deadline)?;
 
         let key = KeyPair::generate()?;
         let request = codec::base64::encode_url_unpadded(&csr::write(&key, names)?);
@@ -164,8 +170,9 @@ impl Client {
         self.post(&finalize, Some(&json!({ "csr": request })))?;
         let order = self.poll(&order_url, deadline, "the order")?;
         let chain = self.post(&text(&order, "certificate")?, None)?;
-        let chain = String::from_utf8(chain.body)
-            .map_err(|_| ProvisionError::new("the certificate chain is not text"))?;
+        let chain = String::from_utf8(chain.body).map_err(|failure| {
+            ProvisionError::new(format!("the certificate chain is not text: {failure}"))
+        })?;
         Ok((chain, key))
     }
 
@@ -228,8 +235,8 @@ impl Client {
     /// The authorizations of `order` not yet valid, each with its challenge
     /// of `challenge`'s type.
     fn pending(&self, order: &Value, challenge: &Challenge) -> Result<Vec<Pending>> {
-        let mut pending = Vec::new();
         let listed = order.get("authorizations").and_then(Value::as_array);
+        let mut pending = Vec::with_capacity(listed.map_or(0, Vec::len));
         for url in listed.into_iter().flatten().filter_map(Value::as_str) {
             let authorization = json(&self.post(url, None)?)?;
             if authorization.get("status").and_then(Value::as_str) == Some("valid") {
@@ -264,7 +271,8 @@ impl Client {
 
     /// Answer every pending challenge, ask the authority to validate each,
     /// and wait until each is valid; the answers are taken down after,
-    /// whatever happened.
+    /// whatever happened, and one that could not be is an error, beside
+    /// the proof's own where it failed.
     fn prove(
         &self,
         pending: &[Pending],
@@ -286,7 +294,7 @@ impl Client {
                 (record_name(&one.domain), record_value(authorization))
             })
             .collect();
-        let _answering = match challenge {
+        let answering = match challenge {
             Challenge::Http01 { listen } => Some(Answering::start(listen, authorizations)?),
             Challenge::Dns01(_) => None,
         };
@@ -304,16 +312,31 @@ impl Client {
             }
             Ok(())
         })();
+        // Taken down whatever happened, and what could not be is said
+        // beside what the proof came to: a record left behind is the
+        // operator's to remove. Asked again, the authorizations already
+        // valid are proven no more, and the order goes on.
+        let mut left = Vec::new();
+        if let Some(answering) = answering
+            && let Err(failure) = answering.stop()
+        {
+            left.push(failure.message);
+        }
         if let Challenge::Dns01(writer) = challenge {
             for (name, value) in &records {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a record left behind is told to no one; reported as a defect"
-                )]
-                let _ = writer.withdraw(name, value);
+                if let Err(failure) = writer.withdraw(name, value) {
+                    left.push(format!("the record {name}: {failure}"));
+                }
             }
         }
-        result
+        if left.is_empty() {
+            return result;
+        }
+        let left = left.join("; ");
+        Err(ProvisionError::new(match result {
+            Ok(()) => format!("the names were proven, but taking the answers down failed: {left}"),
+            Err(failure) => format!("{failure}; and taking the answers down failed: {left}"),
+        }))
     }
 
     /// Ask `url` until its object is `valid`, refusing `invalid` with the
@@ -348,7 +371,7 @@ impl Client {
                 )));
             }
             std::thread::sleep(wait);
-            rest = (rest * 2).min(Duration::from_secs(2));
+            rest = rest.saturating_mul(2).min(Duration::from_secs(2));
         }
     }
 
