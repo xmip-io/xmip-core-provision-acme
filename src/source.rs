@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn the_declaration_is_sound_and_names_no_authority_as_a_default() {
-        assert!(SETTINGS.problems().is_empty(), "{:?}", SETTINGS.problems());
+        SETTINGS.assert_sound();
         let directory = SETTINGS.setting("directory").expect("declared");
         assert_eq!(directory.presence, Presence::Required);
     }
