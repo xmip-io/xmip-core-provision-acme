@@ -9,8 +9,9 @@ use provision::{KeyPair, NAMES, Order, ProvisionError, Provisioned, Result, Sour
 use xcore::settings::{Applies, Fixed, Kind, Presence, Read, Setting, Settings};
 use zeroize::Zeroizing;
 
+use crate::challenge::Challenge;
 use crate::channel::Channel;
-use crate::client::{Challenge, Client};
+use crate::client::Client;
 use crate::dns01::DnsWriter;
 
 /// The technology's module name.

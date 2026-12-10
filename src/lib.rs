@@ -41,6 +41,7 @@
 //! Parties reach and never a node between nodes; [`Acme`] refuses a
 //! certificate that does not serve the purpose it was asked for.
 
+mod challenge;
 mod channel;
 mod client;
 pub mod dns01;
@@ -50,8 +51,9 @@ mod listening;
 pub mod signed;
 mod source;
 
+pub use challenge::Challenge;
 pub use channel::{Channel, json, problem};
-pub use client::{Challenge, Client};
+pub use client::Client;
 pub use dns01::DnsWriter;
 pub use key_authorization::key_authorization;
 pub use listening::{Connection, LIMITS, Listening};

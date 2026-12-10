@@ -2,53 +2,18 @@
 //! each name's authorization proven by the challenge a node is configured
 //! for, the order finalized with a CSR and the chain fetched.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jose::jwk::Key;
 use provision::{KeyPair, ProvisionError, Result, csr};
 use serde_json::{Value, json};
 
+use crate::challenge::Challenge;
 use crate::channel::{Channel, json};
-use crate::dns01::{DnsWriter, record_name, record_value};
+use crate::dns01::{record_name, record_value};
 use crate::http01::Answering;
 use crate::key_authorization;
 use crate::signed::Signer;
-
-/// How a node proves it controls a name.
-#[derive(Clone)]
-pub enum Challenge {
-    /// http-01, answered on `listen`, any port; the authority asks on
-    /// port 80, reached through forwarding where `listen` is elsewhere.
-    Http01 {
-        /// The address the answer listens on.
-        listen: String,
-    },
-    /// dns-01, written through a DNS provider's writer. No port.
-    Dns01(Arc<dyn DnsWriter>),
-}
-
-impl Challenge {
-    /// The challenge's type, as an authorization lists it.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Http01 { .. } => "http-01",
-            Self::Dns01(_) => "dns-01",
-        }
-    }
-}
-
-/// The challenge's type, and where http-01 listens: a DNS writer has no
-/// words of its own.
-impl std::fmt::Debug for Challenge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Http01 { listen } => f.debug_struct("Http01").field("listen", listen).finish(),
-            Self::Dns01(_) => f.debug_tuple("Dns01").finish_non_exhaustive(),
-        }
-    }
-}
 
 /// An account at one ACME server.
 #[derive(Debug)]
