@@ -90,6 +90,7 @@ pub const SETTINGS: &Settings = &Settings {
 };
 
 /// ACME, configured.
+#[derive(Debug)]
 pub struct Acme {
     directory: String,
     challenge: Challenge,
@@ -155,7 +156,7 @@ impl Acme {
         })?;
         let path = keep.join(ACCOUNT_KEY);
         match std::fs::read_to_string(&path) {
-            Ok(pem) => KeyPair::from_pem(&pem),
+            Ok(pem) => KeyPair::from_pem(&Zeroizing::new(pem)),
             Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
                 let key = KeyPair::generate()?;
                 secret::private_file::create(&path, key.pem().as_bytes()).map_err(|failure| {
@@ -198,11 +199,7 @@ impl Source for Acme {
                 self.directory
             )));
         }
-        Provisioned::new(
-            chain,
-            Zeroizing::new(key.pem().to_string()),
-            self.anchors.clone(),
-        )
+        Provisioned::new(chain, key.pem(), self.anchors.clone())
     }
 }
 
@@ -214,20 +211,20 @@ mod tests {
     fn the_account_key_is_made_once_as_a_private_file() {
         let base = file::temporary::Folder::new("acme-account");
         let keep = base.join("receive");
-        let made = Acme::account_key(&keep).expect("made");
-        let again = Acme::account_key(&keep).expect("read");
+        let made = Acme::account_key(&keep).expect("the account key should be made");
+        let again = Acme::account_key(&keep).expect("the account key should read again");
         assert_eq!(made.public_key_info(), again.public_key_info());
         let path = keep.join(ACCOUNT_KEY);
         cfg_select! {
             unix => {{
                 use std::os::unix::fs::MetadataExt;
-                let bits = std::fs::metadata(&path).expect("metadata").mode() & 0o777;
+                let bits = std::fs::metadata(&path).expect("the metadata should read").mode() & 0o777;
                 assert_eq!(bits, 0o600);
             }}
             windows => {{
                 assert_eq!(
-                    secret::private_file::described(&path).expect("described"),
-                    secret::private_file::owner_only(false).expect("owner only")
+                    secret::private_file::described(&path).expect("the protection should be described"),
+                    secret::private_file::owner_only(false).expect("the owner-only protection should be described")
                 );
             }}
         }
@@ -236,7 +233,9 @@ mod tests {
     #[test]
     fn the_declaration_is_sound_and_names_no_authority_as_a_default() {
         SETTINGS.assert_sound();
-        let directory = SETTINGS.setting("directory").expect("declared");
+        let directory = SETTINGS
+            .setting("directory")
+            .expect("the directory setting should be declared");
         assert_eq!(directory.presence, Presence::Required);
     }
 }

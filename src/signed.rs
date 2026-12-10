@@ -117,8 +117,9 @@ impl Signed {
         if self.jws.payload.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&self.jws.payload)
-            .map_err(|_| ProvisionError::new("the request's payload is not JSON"))
+        serde_json::from_slice(&self.jws.payload).map_err(|failure| {
+            ProvisionError::new(format!("the request's payload is not JSON: {failure}"))
+        })
     }
 }
 
@@ -128,8 +129,8 @@ mod tests {
 
     #[test]
     fn what_one_side_signs_the_other_reads_and_verifies() {
-        let key = KeyPair::generate().expect("a key");
-        let jwk = Key::p256_point(None, key.point()).expect("a jwk");
+        let key = KeyPair::generate().expect("a key pair should generate");
+        let jwk = Key::p256_point(None, key.point()).expect("the point should be a JWK");
         let payload = serde_json::json!({ "termsOfServiceAgreed": true });
         let body = sign(
             &key,
@@ -138,38 +139,43 @@ mod tests {
             "https://a/new",
             Some(&payload),
         )
-        .expect("signed");
-        let signed = Signed::read(&body).expect("read");
+        .expect("the body should sign");
+        let signed = Signed::read(&body).expect("the body should read");
         assert_eq!(signed.nonce, "n1");
         assert_eq!(signed.url, "https://a/new");
         assert_eq!(signed.signer, Signer::Key(jwk.clone()));
         assert!(signed.verified_by(&jwk));
-        assert_eq!(signed.json().expect("json"), payload);
+        assert_eq!(signed.json().expect("the payload should be JSON"), payload);
 
-        let other = KeyPair::generate().expect("a key");
-        let other = Key::p256_point(None, other.point()).expect("jwk");
+        let other = KeyPair::generate().expect("a key pair should generate");
+        let other = Key::p256_point(None, other.point()).expect("the other point should be a JWK");
         assert!(!signed.verified_by(&other));
         let account = Signer::Account("https://a/acct/1".to_string());
-        let body = sign(&key, &account, "n2", "https://a/order", None).expect("signed");
-        let signed = Signed::read(&body).expect("read");
+        let body =
+            sign(&key, &account, "n2", "https://a/order", None).expect("the body should sign");
+        let signed = Signed::read(&body).expect("the body should read");
         assert_eq!(signed.signer, account);
-        assert_eq!(signed.json().expect("empty"), Value::Null);
+        assert_eq!(
+            signed.json().expect("an empty payload should be null"),
+            Value::Null
+        );
         assert!(Signed::read(b"{}").is_err());
     }
 
     #[test]
     fn a_request_signed_otherwise_or_by_another_kind_of_key_is_refused() {
-        let key = KeyPair::generate().expect("a key");
+        let key = KeyPair::generate().expect("a key pair should generate");
         let secret = Signer::Key(Key::secret(None, b"shared"));
-        let refused = sign(&key, &secret, "n1", "https://a/new", None).expect_err("a secret");
+        let refused = sign(&key, &secret, "n1", "https://a/new", None)
+            .expect_err("a shared secret should be refused");
         assert!(refused.message.contains("P-256"), "{refused}");
 
         let mut header = Map::new();
         header.insert("nonce".to_string(), Value::from("n1"));
         header.insert("url".to_string(), Value::from("https://a/new"));
         header.insert("kid".to_string(), Value::from("https://a/acct/1"));
-        let hs256 = jws::sign_flattened(header, b"", &Shared).expect("signed");
-        let refused = Signed::read(&hs256).expect_err("HS256");
+        let hs256 = jws::sign_flattened(header, b"", &Shared).expect("the body should sign");
+        let refused = Signed::read(&hs256).expect_err("HS256 should be refused");
         assert!(refused.message.contains("ES256"), "{refused}");
     }
 

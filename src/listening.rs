@@ -1,4 +1,4 @@
-//! A listener answered until it is dropped: the http-01 answer here, and the
+//! A listener answered until it is stopped: the http-01 answer here, and the
 //! ACME server and the publication `internal-ca` runs. Its connections are
 //! taken by the estate's one accept (`net::accepting`) and answered side by
 //! side, each on a thread of its own, at most [`LIMITS`] at once, each
@@ -56,6 +56,17 @@ pub struct Connection {
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
+/// The socket and its deadline: what tells it its listener stopped has no
+/// words of its own.
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("tcp", &self.tcp)
+            .field("until", &self.until)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Connection {
     /// What ends a wait on the peer before the deadline: its listener
     /// stopping, looked at as often as a stop may wait.
@@ -75,8 +86,11 @@ impl Connection {
 /// The threads answering connections, so a stop can wait for each.
 type Served = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
-/// A listener being answered, until dropped.
+/// A listener being answered, until stopped ([`Listening::stop`]) or
+/// dropped.
+#[derive(Debug)]
 pub struct Listening {
+    name: String,
     address: SocketAddr,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -152,6 +166,7 @@ impl Listening {
             })
             .map_err(|failure| ProvisionError::new(format!("starting {name}: {failure}")))?;
         Ok(Self {
+            name: name.to_string(),
             address,
             stop,
             thread: Some(thread),
@@ -163,6 +178,41 @@ impl Listening {
     #[must_use]
     pub const fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Stop: the flag set, the waiting accept woken by a connection of its
+    /// own and its thread joined, and every connection in progress ended at
+    /// its next look and joined.
+    ///
+    /// # Errors
+    ///
+    /// Where the accepting thread or a thread answering a connection
+    /// panicked: what it said went where every panic's words go, and this
+    /// says whose.
+    pub fn stop(mut self) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        // Knocked until it has heard (`net::accepting`).
+        let address = self.address;
+        let accepting = self.thread.take().map_or(Ok(()), |thread| {
+            net::accepting::woken(thread, WAKE, || net::accepting::knock(address, WAKE))
+        });
+        let served = std::mem::take(&mut *self.served.locked());
+        let panicked = served
+            .into_iter()
+            .map(JoinHandle::join)
+            .filter(std::thread::Result::is_err)
+            .count();
+        match (accepting, panicked) {
+            (Ok(()), 0) => Ok(()),
+            (Ok(()), _) => Err(ProvisionError::new(format!(
+                "{panicked} of {}'s connections panicked",
+                self.name
+            ))),
+            (Err(_), _) => Err(ProvisionError::new(format!(
+                "{}'s accepting thread panicked, and {panicked} of its connections",
+                self.name
+            ))),
+        }
     }
 }
 
@@ -209,19 +259,18 @@ impl Accepting {
 }
 
 impl Drop for Listening {
-    /// Stop: the flag set, the waiting accept woken by a connection of its
-    /// own, the thread joined, and every connection in progress ended at
-    /// its next look and joined.
+    /// A listener dropped unstopped is told to stop and waited for by no
+    /// one (rule 7: a drop neither blocks nor fails): the flag set and the
+    /// waiting accept knocked on once; every connection in progress ends at
+    /// its next look. What joins them is [`Listening::stop`].
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Knocked until it has heard (`net::accepting`).
-        if let Some(thread) = self.thread.take() {
-            let address = self.address;
-            let _ = net::accepting::woken(thread, WAKE, || net::accepting::knock(address, WAKE));
-        }
-        let served = std::mem::take(&mut *self.served.locked());
-        for thread in served {
-            let _ = thread.join();
+        if self.thread.is_some() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a knock not heard leaves the accept to end at the next connection; a drop has no one to tell"
+            )]
+            let _ = net::accepting::knock(self.address, WAKE);
         }
     }
 }
@@ -244,7 +293,7 @@ mod tests {
     /// A listener answering every request `200` over plain HTTP, at most
     /// `connections` at once, each within `within`.
     fn answering(connections: usize, within: Duration) -> Listening {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port should bind");
         let limits = Limits {
             connections,
             handshakes: connections,
@@ -254,18 +303,24 @@ mod tests {
             let mut bounded = connection.bounded();
             let mut reading = BufReader::new(&mut bounded);
             if let Ok(Some(_)) = read_request_or_refuse(&mut reading) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an answer that fails is what the asking side sees"
+                )]
                 let _ = write_response(reading.get_mut(), &Response::new(200));
             }
         })
-        .expect("listens")
+        .expect("the listening should start")
     }
 
     /// The status `listening` answers a request with.
     fn asked(listening: &Listening) -> u16 {
-        let tcp = net::connect(listening.address(), Some(BOUND)).expect("connects");
-        tcp.set_read_timeout(Some(BOUND)).expect("bounded");
+        let tcp =
+            net::connect(listening.address(), Some(BOUND)).expect("the connection should open");
+        tcp.set_read_timeout(Some(BOUND))
+            .expect("the read timeout should set");
         exchange(tcp, &Request::new("GET", "/").header("Host", "x"))
-            .expect("answered")
+            .expect("an answer should come")
             .status
     }
 
@@ -315,7 +370,7 @@ mod tests {
         // Taken in order: once this is answered, the silent one is served.
         assert_eq!(asked(&listening), 200);
         let began = Instant::now();
-        drop(listening);
+        listening.stop().expect("the listening should stop");
         assert!(began.elapsed() < BOUND, "{:?}", began.elapsed());
         drop(quiet);
     }

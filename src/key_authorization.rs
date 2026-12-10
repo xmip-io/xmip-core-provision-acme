@@ -27,11 +27,14 @@ mod tests {
 
     #[test]
     fn a_token_is_answered_with_the_account_keys_thumbprint() {
-        let pair = KeyPair::generate().expect("a key");
-        let account = Key::p256_point(None, pair.point()).expect("a P-256 key");
-        let thumbprint = account.thumbprint().expect("a thumbprint");
+        let pair = KeyPair::generate().expect("a key pair should generate");
+        let account = Key::p256_point(None, pair.point()).expect("the point should be a P-256 key");
+        let thumbprint = account
+            .thumbprint()
+            .expect("the key should have a thumbprint");
 
-        let answer = key_authorization(&account, "t0k3n").expect("an answer");
+        let answer =
+            key_authorization(&account, "t0k3n").expect("the key authorization should form");
 
         assert_eq!(answer, format!("t0k3n.{thumbprint}"));
         assert!(key_authorization(&Key::secret(None, b"x"), "t0k3n").is_err());

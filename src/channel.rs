@@ -21,6 +21,7 @@ use crate::signed::{Signer, sign};
 const JOSE: &str = "application/jose+json";
 
 /// The way to one ACME server.
+#[derive(Debug)]
 pub struct Channel {
     /// What the ACME server's certificate is checked by.
     settings: tls::ClientSettings,
@@ -114,9 +115,8 @@ impl Channel {
         request.path = format!("/{}", target.path());
         request.query = target.query();
         let request = request.header("Host", target.authority());
-        let tcp = net::connect((host.trim_matches(['[', ']']), port), Some(self.timeout))
-            .map_err(failed)?;
         let host = host.trim_matches(['[', ']']);
+        let tcp = net::connect((host, port), Some(self.timeout)).map_err(failed)?;
         let stream = self
             .settings
             .client(host, tcp)
@@ -153,8 +153,11 @@ pub fn problem(answer: &Response) -> (String, String) {
 ///
 /// Where its body is not JSON.
 pub fn json(answer: &Response) -> Result<Value> {
-    serde_json::from_slice(&answer.body)
-        .map_err(|_| ProvisionError::new("the ACME server answered with something not JSON"))
+    serde_json::from_slice(&answer.body).map_err(|failure| {
+        ProvisionError::new(format!(
+            "the ACME server answered with something not JSON: {failure}"
+        ))
+    })
 }
 
 fn failed(failure: net::NetError) -> ProvisionError {
