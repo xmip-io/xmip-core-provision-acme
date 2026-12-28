@@ -22,17 +22,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use net::accepting::{Counts, Limits};
+use net::accepting::{Counts, Door, Limits, Shuts};
+use net::reads::{Cuts, Reads};
 use provision::{ProvisionError, Result};
-use tls::bounded::{Bounded, Watch, deadline};
+use tls::bounded::{Bounded, deadline};
 use xcore::lock::Locked;
 
 /// How long the wake-up connection a stop makes may take.
 const WAKE: Duration = Duration::from_secs(1);
-
-/// How often a connection waiting on its peer looks whether its listener
-/// stops: what a stop waits for a connection in progress at most.
-const LOOK: Duration = Duration::from_millis(50);
 
 /// What bounds a listener: 64 connections answered at once, a premises'
 /// nodes renewing together and a third party's client beside them, each
@@ -46,40 +43,25 @@ pub const LIMITS: Limits = Limits {
 };
 
 /// One connection taken: its socket, the moment it is to be done by, and
-/// whether its listener stops.
+/// its reads, which its listener ends as it stops.
+#[derive(Debug)]
 pub struct Connection {
     /// The socket.
     pub tcp: TcpStream,
     /// When the connection is to be done by, its handshake, request and
     /// answer in all.
     pub until: Instant,
-    stopped: Arc<dyn Fn() -> bool + Send + Sync>,
-}
-
-/// The socket and its deadline: what tells it its listener stopped has no
-/// words of its own.
-impl std::fmt::Debug for Connection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Connection")
-            .field("tcp", &self.tcp)
-            .field("until", &self.until)
-            .finish_non_exhaustive()
-    }
+    /// Its reads: what ends a wait on the peer before the deadline, the
+    /// listener stopping.
+    pub reads: Reads,
 }
 
 impl Connection {
-    /// What ends a wait on the peer before the deadline: its listener
-    /// stopping, looked at as often as a stop may wait.
-    #[must_use]
-    pub fn watch(&self) -> Watch<'_> {
-        (LOOK, &*self.stopped)
-    }
-
     /// Its socket bounded to its deadline: what a connection that speaks
     /// no TLS reads its request and writes its answer through.
     #[must_use]
     pub fn bounded(&self) -> Bounded<'_> {
-        Bounded::until(&self.tcp, self.until, self.watch())
+        Bounded::until(&self.tcp, self.until, &self.reads)
     }
 }
 
@@ -91,9 +73,10 @@ type Served = Arc<Mutex<Vec<JoinHandle<()>>>>;
 #[derive(Debug)]
 pub struct Listening {
     name: String,
-    address: SocketAddr,
+    shuts: Shuts,
     stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    cuts: Arc<Cuts>,
+    thread: Option<net::accepting::Accepting<()>>,
     served: Served,
 }
 
@@ -142,33 +125,32 @@ impl Listening {
         limits: Limits,
         answer: impl Fn(Connection) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let address = listener
-            .local_addr()
+        let (door, shuts) = Door::of(listener)
             .map_err(|failure| ProvisionError::new(format!("the bound address: {failure}")))?;
         let stop = Arc::new(AtomicBool::new(false));
-        let served = Served::default();
+        let (cuts, served) = (Arc::<Cuts>::default(), Served::default());
         let accepting = Accepting {
             answer: Arc::new(answer),
             counts: Counts::new(limits),
             stop: Arc::clone(&stop),
+            cuts: Arc::clone(&cuts),
             served: Arc::clone(&served),
             name: format!("{name}, a connection"),
         };
-        let thread = std::thread::Builder::new()
-            .name(name.to_string())
-            .spawn(move || {
-                net::accepting::each(
-                    // bounded: a listener waits as long as it runs; a stop wakes it
-                    || listener.accept(),
-                    || accepting.stop.load(Ordering::Acquire),
-                    |(tcp, _)| accepting.take(tcp),
-                );
-            })
-            .map_err(|failure| ProvisionError::new(format!("starting {name}: {failure}")))?;
+        let thread = net::accepting::started(name, move || {
+            net::accepting::each(
+                // bounded: a listener waits as long as it runs; a stop wakes it
+                || door.accept(),
+                || accepting.stop.load(Ordering::Acquire),
+                |(tcp, _)| accepting.take(tcp),
+            );
+        })
+        .map_err(|failure| ProvisionError::new(format!("starting {name}: {failure}")))?;
         Ok(Self {
             name: name.to_string(),
-            address,
+            shuts,
             stop,
+            cuts,
             thread: Some(thread),
             served,
         })
@@ -177,12 +159,13 @@ impl Listening {
     /// The address it listens on.
     #[must_use]
     pub const fn address(&self) -> SocketAddr {
-        self.address
+        self.shuts.address()
     }
 
-    /// Stop: the flag set, the waiting accept woken by a connection of its
-    /// own and its thread joined, and every connection in progress ended at
-    /// its next look and joined.
+    /// Stop: the flag set, every connection waiting on its peer ended, the
+    /// listener's door shut (`net::accepting::Shuts`) and its thread
+    /// joined, and every connection joined, one answering its request once
+    /// the answer is written.
     ///
     /// # Errors
     ///
@@ -191,10 +174,9 @@ impl Listening {
     /// says whose.
     pub fn stop(mut self) -> Result<()> {
         self.stop.store(true, Ordering::Release);
-        // Knocked until it has heard (`net::accepting`).
-        let address = self.address;
+        self.cuts.end();
         let accepting = self.thread.take().map_or(Ok(()), |thread| {
-            net::accepting::woken(thread, WAKE, || net::accepting::knock(address, WAKE))
+            net::accepting::woken(thread, WAKE, || self.shuts.shut(WAKE))
         });
         let served = std::mem::take(&mut *self.served.locked());
         let panicked = served
@@ -217,11 +199,12 @@ impl Listening {
 }
 
 /// What the accepting thread holds: what answers, what it takes at once,
-/// whether it stops, and the threads answering.
+/// whether it stops, what ends its connections, and the threads answering.
 struct Accepting {
     answer: Arc<dyn Fn(Connection) + Send + Sync>,
     counts: Counts,
     stop: Arc<AtomicBool>,
+    cuts: Arc<Cuts>,
     served: Served,
     name: String,
 }
@@ -236,11 +219,14 @@ impl Accepting {
         if tcp.set_nodelay(true).is_err() {
             return;
         }
-        let stop = Arc::clone(&self.stop);
+        let Ok(reads) = Reads::of(&tcp) else {
+            return;
+        };
+        self.cuts.take(&reads);
         let connection = Connection {
             tcp,
             until: deadline(self.counts.limits().handshake_within),
-            stopped: Arc::new(move || stop.load(Ordering::Acquire)),
+            reads,
         };
         let answer = Arc::clone(&self.answer);
         let Ok(thread) = std::thread::Builder::new()
@@ -260,17 +246,18 @@ impl Accepting {
 
 impl Drop for Listening {
     /// A listener dropped unstopped is told to stop and waited for by no
-    /// one (rule 7: a drop neither blocks nor fails): the flag set and the
-    /// waiting accept knocked on once; every connection in progress ends at
-    /// its next look. What joins them is [`Listening::stop`].
+    /// one (rule 7: a drop neither blocks nor fails): the flag set, every
+    /// connection's reads ended and its door shut once.
+    /// What joins them is [`Listening::stop`].
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.cuts.end();
         if self.thread.is_some() {
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "a knock not heard leaves the accept to end at the next connection; a drop has no one to tell"
+                reason = "a door not shut leaves the accept to end at the next connection; a drop has no one to tell"
             )]
-            let _ = net::accepting::knock(self.address, WAKE);
+            let _ = self.shuts.shut(WAKE);
         }
     }
 }
@@ -371,6 +358,7 @@ mod tests {
         assert_eq!(asked(&listening), 200);
         let began = Instant::now();
         listening.stop().expect("the listening should stop");
+        // The silent peer's own patience is five seconds, the deadline 60.
         assert!(began.elapsed() < BOUND, "{:?}", began.elapsed());
         drop(quiet);
     }
