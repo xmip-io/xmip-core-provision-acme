@@ -73,7 +73,7 @@ impl Client {
         let signer = Signer::Key(Key::p256_point(None, key.point())?);
         let answer = channel.post(&key, &signer, &new_account, Some(&payload), &new_nonce)?;
         let account = answer
-            .header_value("location")
+            .header_value(codec::header::LOCATION)
             .ok_or_else(|| ProvisionError::new("the ACME server gave the account no URL"))?
             .to_string();
         let offered = |name: &str| {
@@ -120,7 +120,7 @@ impl Client {
         let payload = json!({ "identifiers": identifiers });
         let answer = self.post(&self.new_order, Some(&payload))?;
         let order_url = answer
-            .header_value("location")
+            .header_value(codec::header::LOCATION)
             .ok_or_else(|| ProvisionError::new("the ACME server gave the order no URL"))?
             .to_string();
         let order = json(&answer)?;
@@ -323,7 +323,7 @@ impl Client {
                 _ => {}
             }
             let said = answer
-                .header_value("retry-after")
+                .header_value(codec::header::RETRY_AFTER)
                 .and_then(|seconds| seconds.trim().parse::<u64>().ok())
                 .map(Duration::from_secs);
             let wait = said.unwrap_or(rest);

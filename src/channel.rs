@@ -84,7 +84,7 @@ impl Channel {
                 .ok_or_else(|| ProvisionError::new("the ACME server gave no nonce"))?;
             let body = sign(key, signer, &nonce, url, payload)?;
             let request = Request::new("POST", String::new())
-                .header("Content-Type", JOSE)
+                .header(codec::header::CONTENT_TYPE, JOSE)
                 .body(&body);
             let answer = self.send(url, request)?;
             if answer.status < 400 {
@@ -114,7 +114,7 @@ impl Channel {
         let port = port.unwrap_or(443);
         request.path = format!("/{}", target.path());
         request.query = target.query();
-        let request = request.header("Host", target.authority());
+        let request = request.header(codec::header::HOST, target.authority());
         let host = host.trim_matches(['[', ']']);
         let tcp = net::connect((host, port), Some(self.timeout)).map_err(failed)?;
         let stream = self

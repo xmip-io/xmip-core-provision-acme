@@ -73,7 +73,7 @@ fn answer(connection: &Connection, answers: &[(String, String)]) {
         .and_then(|token| answers.iter().find(|(known, _)| known == token));
     let response = match found {
         Some((_, authorization)) if request.method == "GET" => Response::new(200)
-            .header("Content-Type", "application/octet-stream")
+            .header(codec::header::CONTENT_TYPE, codec::mime::OCTET_STREAM)
             .body(authorization.as_bytes()),
         _ => Response::new(404),
     };
@@ -102,8 +102,11 @@ mod tests {
         let ask = |path: &str| {
             let tcp =
                 net::connect(serving.address(), Some(ASKING)).expect("the connection should open");
-            exchange(tcp, &Request::new("GET", path).header("Host", "x"))
-                .expect("an answer should come")
+            exchange(
+                tcp,
+                &Request::new("GET", path).header(codec::header::HOST, "x"),
+            )
+            .expect("an answer should come")
         };
         let found = ask("/.well-known/acme-challenge/t1");
         assert_eq!(

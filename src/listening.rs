@@ -306,9 +306,12 @@ mod tests {
             net::connect(listening.address(), Some(BOUND)).expect("the connection should open");
         tcp.set_read_timeout(Some(BOUND))
             .expect("the read timeout should set");
-        exchange(tcp, &Request::new("GET", "/").header("Host", "x"))
-            .expect("an answer should come")
-            .status
+        exchange(
+            tcp,
+            &Request::new("GET", "/").header(codec::header::HOST, "x"),
+        )
+        .expect("an answer should come")
+        .status
     }
 
     #[test]
